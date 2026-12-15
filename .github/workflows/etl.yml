@@ -1,0 +1,82 @@
+name: Atlas CA ETL
+
+# BCH diario (full-load, captura revisiones) y Census semanal (incremental, últimos 3 meses).
+# La corrida diaria además mantiene activo el proyecto Supabase Free (evita la pausa por inactividad).
+# Horarios en UTC: 12:17 UTC = 06:17 Honduras; 12:43 UTC lunes = 06:43 Honduras.
+
+on:
+  schedule:
+    - cron: "17 12 * * *"   # BCH diario
+    - cron: "43 12 * * 1"   # Census semanal (lunes)
+  workflow_dispatch:
+    inputs:
+      pipeline:
+        description: "Pipeline a ejecutar"
+        type: choice
+        options: [ambos, bch, census]
+        default: ambos
+      census_mode:
+        description: "Modo Census"
+        type: choice
+        options: [incremental, backfill]
+        default: incremental
+      census_start:
+        description: "Census START YYYY-MM (solo backfill)"
+        required: false
+        default: ""
+      census_end:
+        description: "Census END YYYY-MM (vacío = mes actual - 2)"
+        required: false
+        default: ""
+
+concurrency:
+  group: atlas-etl-${{ github.event.schedule || github.event.inputs.pipeline }}
+  cancel-in-progress: false
+
+jobs:
+  bch:
+    if: >-
+      github.event.schedule == '17 12 * * *' ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.pipeline != 'census')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: BCH pipeline
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          BCH_API_KEY: ${{ secrets.BCH_API_KEY }}
+          BCH_GRUPOS: ${{ vars.BCH_GRUPOS }}
+        run: python bch_pipeline.py
+
+  census:
+    if: >-
+      github.event.schedule == '43 12 * * 1' ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.pipeline != 'bch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90   # ~220 s por mes consultado; un backfill de 6 meses ≈ 25 min
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Census pipeline
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          CENSUS_API_KEY: ${{ secrets.CENSUS_API_KEY }}
+          CENSUS_HS2: ${{ vars.CENSUS_HS2 }}
+          CENSUS_MODE: ${{ github.event.inputs.census_mode || 'incremental' }}
+          CENSUS_START: ${{ github.event.inputs.census_start }}
+          CENSUS_END_INPUT: ${{ github.event.inputs.census_end }}
+        run: |
+          # Vacíos no deben pisar los defaults del script
+          [ -z "$CENSUS_START" ] && unset CENSUS_START
+          [ -n "$CENSUS_END_INPUT" ] && export CENSUS_END="$CENSUS_END_INPUT"
+          python census_pipeline.py
