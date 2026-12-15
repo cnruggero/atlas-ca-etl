@@ -59,7 +59,7 @@ jobs:
       github.event.schedule == '43 12 * * 1' ||
       (github.event_name == 'workflow_dispatch' && github.event.inputs.pipeline != 'bch')
     runs-on: ubuntu-latest
-    timeout-minutes: 90   # ~220 s por mes consultado; un backfill de 6 meses ≈ 25 min
+    timeout-minutes: 350  # backfill reanudable: si se corta, la siguiente corrida sigue donde quedó
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -72,11 +72,15 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           CENSUS_API_KEY: ${{ secrets.CENSUS_API_KEY }}
           CENSUS_HS2: ${{ vars.CENSUS_HS2 }}
+          CENSUS_HS4: ${{ vars.CENSUS_HS4 }}
+          CENSUS_MESES_POR_LLAMADA: ${{ vars.CENSUS_MESES_POR_LLAMADA }}
           CENSUS_MODE: ${{ github.event.inputs.census_mode || 'incremental' }}
           CENSUS_START: ${{ github.event.inputs.census_start }}
           CENSUS_END_INPUT: ${{ github.event.inputs.census_end }}
         run: |
           # Vacíos no deben pisar los defaults del script
           [ -z "$CENSUS_START" ] && unset CENSUS_START
+          [ -z "$CENSUS_HS4" ] && unset CENSUS_HS4
+          [ -z "$CENSUS_MESES_POR_LLAMADA" ] && unset CENSUS_MESES_POR_LLAMADA
           [ -n "$CENSUS_END_INPUT" ] && export CENSUS_END="$CENSUS_END_INPUT"
           python census_pipeline.py
