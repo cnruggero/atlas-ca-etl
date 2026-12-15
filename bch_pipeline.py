@@ -151,13 +151,36 @@ def load_cifras_indicador(conn, indicador_id: int) -> int:
     if isinstance(data, dict):
         data = data.get("value") or data.get("data") or []
 
-    rows = []
+    # Algunas series devuelven la misma Fecha mas de una vez. Postgres
+    # rechaza un upsert con PK repetida en el mismo comando, asi que se
+    # deduplica antes: duplicados con el mismo valor se colapsan; si el
+    # valor difiere, se falla el indicador (no se elige un valor a ciegas).
+    por_fecha: dict[str, object] = {}
+    duplicadas = 0
+    conflictos: list[tuple[str, object, object]] = []
     for item in data:
         # La operacion 02 puede omitir IndicadorId en el payload (ya se
         # conoce por el path); usar el id del bucle como fuente de verdad.
         fecha = str(item["Fecha"])[:10]  # 'YYYY-MM-DD...' -> date
         valor = item.get("Valor")
-        rows.append((indicador_id, fecha, valor))
+        if fecha in por_fecha:
+            duplicadas += 1
+            if por_fecha[fecha] != valor:
+                conflictos.append((fecha, por_fecha[fecha], valor))
+            continue
+        por_fecha[fecha] = valor
+
+    if conflictos:
+        raise ValueError(
+            f"{len(conflictos)} fechas repetidas con valores distintos "
+            f"(ej. {conflictos[:3]}); revisar si la serie trae varias "
+            f"medidas por fecha antes de cargarla"
+        )
+    if duplicadas:
+        log.warning("fact_cifras[id=%s]: %d fechas duplicadas con igual valor, colapsadas",
+                    indicador_id, duplicadas)
+
+    rows = [(indicador_id, f, v) for f, v in por_fecha.items()]
     n = upsert(conn, UPSERT_FACT, rows)
     log.info("fact_cifras[id=%s]: %d filas upsertadas", indicador_id, n)
     return n
